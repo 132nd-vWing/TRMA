@@ -1,4 +1,4 @@
--- AWACS --
+--- AWACS ---
 local activeAWACS = {}
 local AWACSMenus = {}
 local AWACSTemplates = {
