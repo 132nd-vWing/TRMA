@@ -38,7 +38,7 @@ function TRMA_SAG.Range:New(rangeName, config, parentMenu)
   self.name       = rangeName
   self.parentMenu = parentMenu
   self.spawn      = ZONE:New(config.spawnZone)
-  self.range      = ZONE:New(config.engageZone)
+  self.range      = config.engageZone and ZONE:New(config.engageZone) or self.spawn
   self.spawnedGroups  = {}
   self:BuildMenu()
 
@@ -173,6 +173,89 @@ function TRMA_SAG.Range:SpawnPiracy()
 end
 
 -- ============================================================================
+-- RANDOMIZED CONVOY + FAST ATTACK BOAT SWARM
+-- ============================================================================
+function TRMA_SAG.Range:SpawnConvoyAttack(opts)
+  opts = opts or {}
+
+  local convoyTemplate = opts.convoyTemplate or "Blue_Convoy" 
+  local boatTemplate   = opts.boatTemplate or "Red_FAC"
+  local convoySpeed    = opts.convoySpeed or 12
+  local boatSpeed      = opts.boatSpeed or 35
+  local boatCount      = opts.boatCount or math.random(3, 4)
+  local headingMin     = opts.headingMin or 0
+  local headingMax     = opts.headingMax or 359
+  local legDistance    = opts.legDistance or 150000 -- meters
+
+  local convoyZone     = opts.convoyZone and ZONE:New(opts.convoyZone) or self.spawn
+  local boatZone       = opts.boatZone and ZONE:New(opts.boatZone) or convoyZone
+
+  local cleanRange     = self.name:gsub("%s+", "_")
+  local convoyAlias    = string.format("%s_Attack_%s_%d", convoyTemplate, cleanRange, math.random(100, 999))
+  local convoyCoord    = convoyZone:GetRandomCoordinate()
+  local courseHeading  = math.random(headingMin, headingMax)
+
+  SPAWN:NewWithAlias(convoyTemplate, convoyAlias)
+    :OnSpawnGroup(function(convoyGroup)
+      table.insert(self.spawnedGroups, convoyGroup)
+
+      local startCoord  = convoyGroup:GetCoordinate()
+      local destination = startCoord:Translate(legDistance, courseHeading)
+      convoyGroup:RouteToVec3(destination:GetVec3(), convoySpeed)
+
+      env.info(string.format(
+        "[TRMA_SAG] %s spawned convoy %s heading %d deg at %d kt",
+        self.name, convoyAlias, courseHeading, convoySpeed
+      ))
+
+      -- Spawn 3-4 independent fast attack speed boats at randomized positions
+      for i = 1, boatCount do
+        local boatCoord = boatZone:GetRandomCoordinate()
+        local boatAlias = string.format("%s_Swarm_%s_%d_%d", boatTemplate, cleanRange, math.random(100, 999), i)
+
+        SPAWN:NewWithAlias(boatTemplate, boatAlias)
+          :OnSpawnGroup(function(boatGroup)
+            table.insert(self.spawnedGroups, boatGroup)
+            boatGroup:OptionROEWeaponFree()
+
+            local function HuntConvoy()
+              if not boatGroup or not boatGroup:IsAlive() then
+                return nil
+              end
+              if not convoyGroup or not convoyGroup:IsAlive() then
+                return nil
+              end
+
+              -- Aim slightly ahead / directly at live convoy coordinate
+              local targetCoord = convoyGroup:GetCoordinate()
+              local dist = boatGroup:GetCoordinate():Get2DDistance(targetCoord)
+
+              -- Close to ~1.5 km once inside engagement range so guns/short-range weapons stay in envelope
+              local aimCoord = targetCoord
+              if dist > 2000 then
+                local bearing = boatGroup:GetCoordinate():HeadingTo(targetCoord)
+                aimCoord = targetCoord:Translate(1200, (bearing + 180) % 360)
+              end
+
+              boatGroup:RouteToVec3(aimCoord:GetVec3(), boatSpeed)
+              return timer.getTime() + 20
+            end
+
+            -- Stagger initial pursuit start slightly so boats fan out naturally
+            timer.scheduleFunction(HuntConvoy, {}, timer.getTime() + 5 + (i * 3))
+          end)
+          :SpawnFromCoordinate(boatCoord)
+      end
+
+      MessageToAll(string.format(
+        "%s: Convoy (%s) deployed on heading %03d° with %d fast attack craft inbound.",
+        self.name, convoyTemplate, courseHeading, boatCount
+      ))
+    end)
+    :SpawnFromCoordinate(convoyCoord)
+end
+
+-- ============================================================================
 -- CLEAN UP
 -- ============================================================================
 
@@ -201,6 +284,17 @@ function TRMA_SAG.Range:BuildMenu()
   MENU_MISSION_COMMAND:New("Activate ATG", self.menu, function() self:SpawnConvoy("Red_ATG", 10) end)
   MENU_MISSION_COMMAND:New("Activate Convoy", self.menu, function() self:SpawnConvoy("Red_Convoy", 12) end)
   MENU_MISSION_COMMAND:New("Activate Piracy Scenario", self.menu, function() self:SpawnPiracy() end)
+  MENU_MISSION_COMMAND:New("Activate Convoy + FAC Swarm", self.menu, function()
+  self:SpawnConvoyAttack({
+    convoyTemplate = "Blue_Convoy",
+    boatTemplate   = "Red_FAC", -- Set to your Mission Editor speed boat / FAC group name
+    convoySpeed    = 12,
+    boatSpeed      = 35,
+    boatCount      = math.random(3, 4),
+    headingMin     = 70,
+    headingMax     = 110,
+  })
+end)
   MENU_MISSION_COMMAND:New("Deactivate ALL NAVAL UNITS", self.menu, function() self:ClearAll() end)
   
   self.submenu = MENU_MISSION:New("Single Ships Targets", self.menu)
