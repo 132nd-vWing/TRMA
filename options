@@ -3,7 +3,7 @@ options =
 	["playerName"] = "New callsign",
 	["miscellaneous"] = 
 	{
-		["push_starthere"] = true,
+		["push_starthere"] = false,
 		["chat_window_at_start"] = true,
 		["TrackIR_external_views"] = true,
 		["f11_free_camera"] = true,

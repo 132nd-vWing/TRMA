@@ -912,30 +912,40 @@ env.info("[TRMA_A2A][ACM] ACM mode loaded")
 TRMA_A2A.Range = {}
 TRMA_A2A.Range.__index = TRMA_A2A.Range
 
+function TRMA_A2A.Range:GetCapZone(capZoneID)
+  local count = #self.capZones
+  if count == 0 then return nil end
+
+  local idx = tonumber(capZoneID) or 1
+  idx = ((idx - 1) % count) + 1
+  return self.capZones[idx]
+end
+
 function TRMA_A2A.Range:New(rangeName, config, parentMenu)
   local self = setmetatable({}, TRMA_A2A.Range)
-  
+
   -- Range Identity
   self.name       = rangeName
-  self.mode       = "BVR" 
+  self.mode       = "BVR"
   self.isRandom   = false
   self.parentMenu = parentMenu
 
   -- Zone Setup
-  self.zoneEngage = ZONE:New(config.engageZone) 
+  self.zoneEngage = config.engageZone and ZONE:New(config.engageZone) or nil
   self.capZones = {}
-  for _, zData in ipairs(config.capZones) do
+  for _, zData in ipairs(config.capZones or {}) do
     table.insert(self.capZones, {
       name = zData.name,
       zone = ZONE:New(zData.zoneName)
     })
   end
 
-  -- Default Group Templates
+  -- Default Group Templates (wrapped cleanly to available capZones)
+  local zoneCount = math.max(#self.capZones, 1)
   self.capGroups = {
-    { airframe = TRMA_A2A.Airframes[3], size = 2, capZoneID = 1 }, -- 2x SU30
-    { airframe = TRMA_A2A.Airframes[1], size = 2, capZoneID = 2 }, -- 2x MIG23
-    { airframe = TRMA_A2A.Airframes[2], size = 2, capZoneID = 1 }  -- 2x MIG29A
+    { airframe = TRMA_A2A.Airframes[3], size = 2, capZoneID = ((1 - 1) % zoneCount) + 1 }, -- SU30
+    { airframe = TRMA_A2A.Airframes[1], size = 2, capZoneID = ((2 - 1) % zoneCount) + 1 }, -- MIG23
+    { airframe = TRMA_A2A.Airframes[2], size = 2, capZoneID = ((1 - 1) % zoneCount) + 1 }  -- MIG29A
   }
 
   self:BuildMenu()
@@ -945,40 +955,45 @@ end
 
 function TRMA_A2A.Range:SpawnFlight(airframe, size, capZoneID)
   local range = self
-  local currentCapZone = self.capZones[capZoneID]
+  local currentCapZone = self:GetCapZone(capZoneID)
+  if not currentCapZone or not currentCapZone.zone then
+    env.info("[TRMA_A2A] No valid capZone for " .. tostring(self.name) .. " (capZoneID=" .. tostring(capZoneID) .. ")")
+    return
+  end
   local zoneObj = currentCapZone.zone
 
   -- 1. Setup Parameters
-  if self.isRandom then 
+  if self.isRandom then
     airframe = TRMA_A2A.Airframes[math.random(#TRMA_A2A.Airframes)]
     size = math.random(1, 4)
   end
-  
-  local template  = string.format("Drone_Aggressor_%s", airframe)
+
+  local template = string.format("Drone_Aggressor_%s", airframe)
   if self.mode == "BFM" then template = template .. "_BFM" end
 
   -- 2. Define the "Drone Intelligence" (The callback)
   local function OnSpawnGroup(group)
     local drones = FLIGHTGROUP:New(group)
     local alt    = math.random(20000, 30000)
-    
+
     -- Mission: Fly a racetrack in the patrol zone
-    local patrol = AUFTRAG:NewORBIT_RACETRACK(zoneObj:GetRandomCoordinate(), alt, 350, 110)    
+    local patrol = AUFTRAG:NewORBIT_RACETRACK(zoneObj:GetRandomCoordinate(), alt, 350, 110)
 
     -- "Radar" Setup: Tell the drone which zones to monitor
-    drones:SetCheckZones(SET_ZONE:New():AddZone(range.zoneEngage):AddZone(zoneObj))
+    local watchZones = SET_ZONE:New():AddZone(zoneObj)
+    if range.zoneEngage then watchZones:AddZone(range.zoneEngage) end
+    drones:SetCheckZones(watchZones)
     drones:AddMission(patrol)
 
     -- EVENT: Entering the Range (Weapons Hot)
     function drones:OnAfterEnterZone(From, Event, To, zone)
-      if zone == zoneObj or zone == range.zoneEngage then
-        
-        if debug then 
+      if zone == zoneObj or (range.zoneEngage and zone == range.zoneEngage) then
+        if debug then
           local msg = drones:GetName() .. ": Weapons HOT (Entering " .. zone:GetName() .. ")"
-          MESSAGE:New(msg, 5):ToAll() 
+          MESSAGE:New(msg, 5):ToAll()
           env.info(msg)
         end
-        
+
         -- Engagement Logic: BVR = 100nm, BFM = 20nm
         local rangeDist = (range.mode == "BVR") and 185 or 40
         drones:SetEngageDetectedOn(rangeDist, {"Air"}, range.zoneEngage)
@@ -987,10 +1002,10 @@ function TRMA_A2A.Range:SpawnFlight(airframe, size, capZoneID)
 
     -- EVENT: Leaving the Range (The Leash)
     function drones:OnAfterLeaveZone(From, Event, To, zone)
-      if zone == range.zoneEngage then
+      if range.zoneEngage and zone == range.zoneEngage then
         local msg = drones:GetName() .. ": Leaving Range. Disengaging."
         env.info(msg)
-        if debug then 
+        if debug then
           MESSAGE:New(msg, 10):ToAll()
         end
 
@@ -1028,7 +1043,8 @@ function TRMA_A2A.Range:BuildMenu()
 
   -- Submenu: Quick Spawns
   for i, cfg in ipairs(self.capGroups) do
-    local locName = self.capZones[cfg.capZoneID].name 
+    local capZone = self:GetCapZone(cfg.capZoneID)
+    local locName = capZone and capZone.name or "Unassigned"
     local label = string.format("Spawn Group %d: %d-ship %s (%s)", i, cfg.size, cfg.airframe, locName)
     MENU_MISSION_COMMAND:New(label, self.a2aMenu, function() self:SpawnFlight(cfg.airframe, cfg.size, cfg.capZoneID) end)
   end
@@ -1051,3 +1067,4 @@ function TRMA_A2A.Range:BuildMenu()
     end
   end
 end
+
